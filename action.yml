@@ -17,6 +17,10 @@ inputs:
     description: Git base for impact mode (`base..HEAD`); empty compares the worktree against HEAD. In PR workflows pass the PR base SHA.
     required: false
     default: ''
+  comment-on-pr:
+    description: "Impact mode only: also post the report as a PR comment (PR events; your workflow needs `pull-requests: write`)."
+    required: false
+    default: 'false'
   path:
     description: World root (the tree observed with `physis observe`).
     required: false
@@ -94,6 +98,14 @@ runs:
         INPUT_BASE_REF: ${{ inputs.base-ref }}
         INPUT_PHYSIS_BIN: ${{ inputs.physis-bin || steps.install.outputs.bin }}
       run: python3 "${{ github.action_path }}/impact.py"
+
+    - id: comment
+      if: ${{ !cancelled() && inputs.mode == 'impact' && inputs.comment-on-pr == 'true' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: bash "${{ github.action_path }}/comment_pr.sh"
 
     - name: Upload claims wallet
       # !cancelled() is load-bearing: without a status function GitHub implies

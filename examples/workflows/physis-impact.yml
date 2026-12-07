@@ -8,11 +8,14 @@ on: [pull_request]
 jobs:
   impact:
     runs-on: ubuntu-22.04
+    permissions:
+      pull-requests: write   # for the optional PR comment
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # impact mode needs the base commit in history
-      - uses: ilPez00/physis-gate@v0.2.0
+      - uses: ilPez00/physis-gate@v0.3.0
         with:
           mode: impact
           base-ref: ${{ github.event.pull_request.base.sha }}
+          comment-on-pr: 'true'

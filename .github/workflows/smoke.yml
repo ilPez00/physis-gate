@@ -9,9 +9,11 @@ jobs:
         run: ./smoke.sh
       - name: Tooling syntax + upload-on-failure condition
         run: |
-          bash -n run.sh smoke.sh smoke-impact.sh
+          bash -n run.sh smoke.sh smoke-impact.sh smoke-comment.sh comment_pr.sh
           grep -q '!cancelled()' action.yml
           grep -q 'sha256sum -c' action.yml
+      - name: Comment script stub smoke (no network)
+        run: ./smoke-comment.sh
       - name: Download pinned physis binary
         run: |
           V=1.10.0; SHA=97a3181ed76be3832207d8ebbdc6e6ce61d27993385ce5b23e804147ff0f22d6

@@ -101,7 +101,11 @@ allowed). Run `physis observe .` locally to learn your symbol ids, e.g.
   Informational: exits 0 unless the infrastructure itself fails.
   Honesty rule: a symbol with no recorded dependents is reported as
   *not established* — never as "no impact". Structural coverage is
-  partial; run your tests for behavior.
+  partial; run your tests for behavior. With `comment-on-pr: true` on
+  pull-request events (your workflow needs `permissions:
+  pull-requests: write`) the report is also posted as a PR comment,
+  truncated to GitHub's comment limits with a pointer to the full
+  report in the workflow artifact.
 
 ## Requirements
 
