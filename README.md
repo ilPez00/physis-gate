@@ -20,6 +20,24 @@ jobs:
           claims-file: .physis/claims.txt
 ```
 
+## Demo — “the agent said it was done. Physis checked.”
+
+▶ **[Watch: treacherous rename (72 s)](examples/treacherous-rename/demo.mp4)** —
+a recorded run against the real binary: an editor renames `pct` → `percent`,
+records its success claim *before* editing, misses `checkout.py`, and the
+pre-written tests go red. Every step is receipted; the refusal is recorded
+and bound to the failing receipt; the repair goes green again. Every line
+of output in the video comes from that run's `RUN.md`.
+
+Run it yourself:
+
+```bash
+bash examples/treacherous-rename/run.sh        # scripted editor (canonical)
+DEMO_EDITOR=opencode bash examples/treacherous-rename/run.sh   # real agent edit
+```
+
+Details and limits: [`examples/treacherous-rename/README.md`](examples/treacherous-rename/README.md).
+
 ## How it works
 
 1. **Install** — downloads `physis-<version>-linux-x86_64.tar.gz` from the

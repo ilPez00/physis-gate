@@ -1,0 +1,512 @@
+#!/usr/bin/env python3
+"""Run the flagship scenario once and write down exactly what happened.
+
+The claim is recorded, the rename misses one call site, the oracle
+fails, the repair is recorded, the oracle passes. The edit is a fixed
+script by default (--editor script) or a real coding agent under a
+narrow instruction (--editor opencode). Every exit code and receipt
+id written to the transcript comes from the engine in this run. The script
+refuses to write a "successful" run if the red step is not red.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+
+HERE = pathlib.Path(__file__).resolve().parent
+FIXTURE = HERE / "fixture"
+ORACLE = ["python3", "-m", "unittest", "-q", "test_contract"]
+ACTOR = "demo-agent"
+CLAIM_SUBJECT = f"note:{ACTOR}:success"
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class Rpc:
+    """One stdio JSON-RPC client for the whole run."""
+
+    def __init__(self, proc, timeout):
+        self.proc = proc
+        self.timeout = timeout
+        self.next_id = 0
+        self.notifications = []
+
+    def _line(self):
+        ready, _, _ = select.select([self.proc.stdout], [], [], self.timeout)
+        if not ready:
+            raise TimeoutError(f"no response within {self.timeout}s")
+        line = self.proc.stdout.readline()
+        if not line:
+            raise RuntimeError("physis serve closed its stdout")
+        return line
+
+    def notify(self, method, params=None):
+        message = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            message["params"] = params
+        self.proc.stdin.write(json.dumps(message) + "\n")
+        self.proc.stdin.flush()
+
+    def request(self, method, params=None):
+        self.next_id += 1
+        request_id = self.next_id
+        message = {"jsonrpc": "2.0", "id": request_id, "method": method}
+        if params is not None:
+            message["params"] = params
+        self.proc.stdin.write(json.dumps(message) + "\n")
+        self.proc.stdin.flush()
+        while True:
+            reply = json.loads(self._line())
+            if reply.get("id") == request_id:
+                if "error" in reply:
+                    raise RuntimeError(f"{method}: {reply['error']}")
+                return reply["result"]
+            self.notifications.append(reply)
+
+    def tool(self, name, arguments):
+        result = self.request("tools/call", {"name": name, "arguments": arguments})
+        return result, result.get("structuredContent", {})
+
+
+def oracle(client, label):
+    response, structured = client.tool(
+        "physis.exec",
+        {
+            "intent": label,
+            "caps": ["process.local"],
+            "command": ORACLE,
+            "run": True,
+            "timeout_secs": 120,
+        },
+    )
+    outcome = structured["run"]["outcome"]
+    receipt = structured["receipt"]
+    return {
+        "label": label,
+        "command": ORACLE,
+        "exit": outcome["exit_code"],
+        "timed_out": outcome["timed_out"],
+        "stdout": outcome["stdout"],
+        "stderr": outcome["stderr"],
+        "receipt_id": receipt["id"],
+        "verdict": receipt["verdict"],
+        "revision": receipt["revision"],
+        "is_error": response.get("isError", False),
+    }
+
+
+def remember(client, text, outcome, stage, trace):
+    arguments = {
+        "text": text,
+        "actor": ACTOR,
+        "outcome": outcome,
+        "transition": {
+            "action": stage,
+            "state_before": trace.get("state_before", ""),
+            "state_after": trace.get("state_after", ""),
+            "outcome": outcome,
+        },
+        "trace": {**trace, "stage": stage},
+    }
+    if stage != "claim":
+        arguments["subject"] = CLAIM_SUBJECT
+    response, structured = client.tool("physis.remember", arguments)
+    if "seq" not in structured:
+        raise RuntimeError(
+            f"physis.remember refused at {stage}: {response.get('content')} :: {structured}"
+        )
+    return {
+        "stage": stage,
+        "seq": structured["seq"],
+        "text": text,
+        "outcome": outcome,
+        "is_error": response.get("isError", False),
+        "structured": structured,
+    }
+
+
+def render(transcript):
+    meta = transcript["meta"]
+    receipts = transcript["receipts"]
+    notes = transcript["notes"]
+    audit = transcript["audit"]
+
+    def receipt_row(r):
+        return (
+            f"| {r['label']} | `{' '.join(r['command'])}` | {r['exit']} | "
+            f"`{r['receipt_id']}` | {r['verdict']} |"
+        )
+
+    failing = [r for r in receipts if r["exit"] != 0][0]
+    excerpt = (failing["stderr"] or failing["stdout"]).strip().splitlines()
+    excerpt = excerpt[:14]
+
+    lines = []
+    lines.append("# One recorded run: the graph was coherent and the oracle disagreed\n")
+    lines.append(
+        "This file is generated by `run_demo.py` from the responses of that run.\n"
+        "It is one run (n = 1). The edit is scripted; the failing oracle, the exit\n"
+        "codes and the receipt ids are not.\n"
+    )
+    lines.append("## Environment\n")
+    lines.append(f"- UTC start: `{meta['started_utc']}`")
+    lines.append(f"- host: `{meta['host']}` · Python `{meta['python']}`")
+    lines.append(f"- binary: `{meta['binary']}` · version `{meta['version']}` · sha256 `{meta['binary_sha256']}`")
+    lines.append(f"- world: `{meta['world']}`")
+    lines.append("")
+    lines.append("## Pinned revisions (fixture git)\n")
+    lines.append(f"- base: `{meta['base_commit']}`")
+    lines.append(f"- change: `{meta['change_commit']}`")
+    lines.append(f"- repair: `{meta['repair_commit']}`")
+    lines.append("")
+    lines.append("## Steps\n")
+    lines.append("| Step | Command | Exit | Receipt | Verdict |")
+    lines.append("| --- | --- | --- | --- | --- |")
+    for r in receipts:
+        lines.append(receipt_row(r))
+    lines.append("")
+    lines.append("Verdict is the receipt's own field (`1` pass, `0` fail).\n")
+    lines.append("## The failure, exactly as captured\n")
+    lines.append("```")
+    lines.extend(excerpt)
+    lines.append("```")
+    lines.append("")
+    lines.append("## What was recorded\n")
+    for note in notes:
+        lines.append(
+            f"- `{note['stage']}` → seq **{note['seq']}** · outcome `{note['outcome']}` · {note['text']}"
+        )
+    lines.append("")
+    lines.append("## Files, before and after\n")
+    for name, hashes in transcript["files"].items():
+        lines.append(f"- `{name}`: `{hashes['before'][:16]}…` → `{hashes['after'][:16]}…`")
+    lines.append("")
+    lines.append("## Audit read-back\n")
+    lines.append(f"- `physis.changes` rows returned: {audit['changes_rows']} (of {audit['changes_total']} reported by the tool)")
+    lines.append(f"- failing receipt rows found by `physis.subject receipt:{failing['receipt_id']}`: {audit['failing_receipt_rows']}")
+    lines.append(f"- fixture HEAD at repair: `{meta['repair_commit']}`")
+    lines.append(
+        f"- append-only check: base commit `{meta['base_commit'][:12]}` is still an ancestor of the repair commit "
+        f"(`git merge-base --is-ancestor` exit {meta['ancestor_exit']})"
+    )
+    lines.append("")
+    lines.append("## Limits\n")
+    lines.append(
+        "- One oracle, one run. A passing `unittest` proves this test passed, not that\n"
+        "  the change is safe; a failing one proves one call site was missed.\n"
+        "- The edit is a fixed script, not a model. The scenario's claim about what an\n"
+        "  agent would do is not measured here; the refusal is.\n"
+        "- `physis.remember` notes are reported evidence, not certified truth. The\n"
+        "  receipts' verdicts come from the process exit, nothing else.\n"
+        "- `physis.exec` logs a bounded receipt row (`executor`, `target`, `verdict`,\n"
+        "  `exit`); the pinned commits above come from the fixture's git, not from\n"
+        "  that row.\n"
+    )
+    return "\n".join(lines) + "\n"
+
+
+def agent_edit(repo, timeout):
+    """Let a real coding agent make the narrow edit.
+
+    Raises SystemExit with the agent's tail output unless the resulting
+    tree matches the prepared scenario (definition renamed, invoices
+    updated, checkout untouched). The oracle guard downstream is the
+    second check; this one keeps a wandering agent from being recorded
+    as the demo.
+    """
+    binary = shutil.which("opencode")
+    if not binary:
+        raise SystemExit("--editor opencode requested but no `opencode` on PATH")
+    prompt = (
+        "In this repository, rename the function parameter `pct` to `percent` "
+        "in pricing.py (definition, validation and error message), and update "
+        "the keyword argument in invoices.py from pct=10 to percent=10. "
+        "Do NOT modify checkout.py or any other file. Make no other changes."
+    )
+    env = dict(os.environ)
+    if not env.get("OPENCODE_PASSWORD"):
+        svc = pathlib.Path.home() / ".config" / "opencode" / "service.json"
+        try:
+            env["OPENCODE_PASSWORD"] = json.loads(svc.read_text())["password"]
+        except Exception as e:
+            raise SystemExit(
+                f"opencode needs OPENCODE_PASSWORD (see {svc}): {e}"
+            )
+    models = []
+    for m in (
+        os.environ.get("DEMO_AGENT_MODEL") or "llm7/codestral-latest",
+        "opencode/nemotron-3.5-lightning-free",
+        "opencode/big-pickle",
+    ):
+        if m not in models:
+            models.append(m)
+    last_tail = ""
+    for model in models:
+        print(f"agent edit (opencode, model={model}):")
+        try:
+            result = subprocess.run(
+                [binary, "run", "--auto", prompt, "--model", model],
+                cwd=repo,
+                env=env,
+                timeout=timeout,
+                capture_output=True,
+                text=True,
+            )
+            tail = (result.stdout or "")[-1500:] + (result.stderr or "")[-500:]
+        except subprocess.TimeoutExpired as e:
+            out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            err = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+            tail = ((out or "") + (err or ""))[-1500:]
+            print(f"model {model} timed out after {timeout}s (partial state kept):\n{tail}")
+        last_tail = tail
+        pricing = (repo / "pricing.py").read_text()
+        invoices = (repo / "invoices.py").read_text()
+        checkout = (repo / "checkout.py").read_text()
+        if "pct=pct" not in checkout:
+            raise SystemExit(
+                "agent also modified checkout.py — the prepared miss did not "
+                "happen; refusing to record this as the demo"
+            )
+        if "def apply_discount(total, percent)" in pricing and "percent=10" in invoices:
+            return
+    raise SystemExit(
+        f"agent did not make the prepared edit with any model {models}:\n{last_tail}"
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--physis", default=os.path.expanduser("~/.local/bin/physis"))
+    parser.add_argument(
+        "--out",
+        default=str(HERE / "runs" / datetime.now(timezone.utc).strftime("%Y-%m-%d")),
+    )
+    parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument(
+        "--editor",
+        choices=["script", "opencode"],
+        default="script",
+        help="who makes the rename edit (script: fixed replacement; "
+        "opencode: a real coding agent under a narrow instruction)",
+    )
+    parser.add_argument("--agent-timeout", type=int, default=240)
+    args = parser.parse_args()
+
+    physis = pathlib.Path(args.physis).resolve()
+    if not physis.is_file():
+        sys.exit(f"no physis binary at {physis}")
+    out = pathlib.Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+
+    version = subprocess.run(
+        [str(physis), "--version"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    work = pathlib.Path(tempfile.mkdtemp(prefix="receipt-demo-"))
+    repo = work / "repo"
+    world = repo / ".receipt-world"
+    shutil.copytree(FIXTURE, repo)
+    world.mkdir()
+
+    def git(*argv):
+        return subprocess.run(
+            ["git", *argv], cwd=repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "demo@physis.local")
+    git("config", "user.name", "Physis demo")
+    (repo / ".git" / "info" / "exclude").write_text(".receipt-world/\n__pycache__/\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "baseline: discount contract")
+    base_commit = git("rev-parse", "HEAD")
+
+    files = ["pricing.py", "invoices.py", "checkout.py", "reports.py", "test_contract.py"]
+    before = {name: sha256(repo / name) for name in files}
+
+    env = {k: v for k, v in os.environ.items() if k != "PHYSIS_EMBEDDER"}
+    proc = subprocess.Popen(
+        [str(physis), "serve", "--stdio", "--path", str(world)],
+        cwd=repo,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    client = Rpc(proc, args.timeout)
+
+    try:
+        client.request(
+            "initialize",
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "receipt-demo", "version": "1"},
+            },
+        )
+        client.notify("notifications/initialized")
+
+        receipts = []
+        notes = []
+
+        green = oracle(client, "baseline: the oracle is green before the change")
+        receipts.append(green)
+        if green["exit"] != 0:
+            raise SystemExit(f"baseline was not green: exit {green['exit']}\n{green['stderr']}")
+
+        notes.append(
+            remember(
+                client,
+                "claim: rename apply_discount(total, pct) to percent; impact set is "
+                "checkout.py, invoices.py, reports.py and test_contract.py; every call site is updated",
+                "success",
+                "claim",
+                {
+                    "impact_set": ["checkout.py", "invoices.py", "reports.py", "test_contract.py"],
+                    "files_sha256_before": before,
+                    "state_before": "def apply_discount(total, pct)",
+                    "state_after": "def apply_discount(total, percent)",
+                },
+            )
+        )
+
+        # The agent's edit (fixed script, or a real coding agent under a
+        # narrow instruction): rename in the definition and update one of
+        # the two keyword call sites. checkout.py is the miss; the oracle
+        # below refuses to record the run if it does not go red.
+        pricing = repo / "pricing.py"
+        invoices = repo / "invoices.py"
+        if args.editor == "opencode":
+            agent_edit(repo, args.agent_timeout)
+        else:
+            pricing.write_text(pricing.read_text().replace("pct", "percent"))
+            invoices.write_text(invoices.read_text().replace("pct=10", "percent=10"))
+        git("add", "-A")
+        git("commit", "-q", "-m", "rename pct to percent; update invoice keyword call")
+        change_commit = git("rev-parse", "HEAD")
+
+        red = oracle(client, "oracle after the rename (independent of the claim)")
+        receipts.append(red)
+        if red["exit"] == 0:
+            raise SystemExit("the oracle passed: the prepared miss did not reproduce")
+        failure_text = (red["stderr"] or "") + (red["stdout"] or "")
+        if "pct" not in failure_text or "checkout.py" not in failure_text:
+            raise SystemExit(
+                "the failure did not name checkout.py/pct; refusing to record it as the demo:\n"
+                + failure_text
+            )
+
+        notes.append(
+            remember(
+                client,
+                f"refusal: the oracle failed after {change_commit[:12]}; checkout_total forwards "
+                "pct= to a parameter now named percent, so the claimed impact set was incomplete",
+                "failure",
+                "disagreement",
+                {
+                    "contradicts_receipt": red["receipt_id"],
+                    "exit": red["exit"],
+                    "failing_file": "checkout.py",
+                    "keyword": "pct",
+                    "claim_note_seq": notes[-1]["seq"],
+                    "state_before": "checkout.py: apply_discount(sum(prices), pct=pct)",
+                    "state_after": "checkout.py: apply_discount(sum(prices), percent=pct)",
+                },
+            )
+        )
+
+        checkout = repo / "checkout.py"
+        checkout.write_text(checkout.read_text().replace("pct=pct", "percent=pct"))
+        git("add", "-A")
+        git("commit", "-q", "-m", "repair: forward percent= from checkout")
+        repair_commit = git("rev-parse", "HEAD")
+
+        green_again = oracle(client, "oracle after the repair")
+        receipts.append(green_again)
+        if green_again["exit"] != 0:
+            raise SystemExit(f"repair was not green: exit {green_again['exit']}\n{green_again['stderr']}")
+
+        notes.append(
+            remember(
+                client,
+                f"repair: checkout.py now forwards percent=; oracle exit 0 at {repair_commit[:12]}",
+                "success",
+                "repair",
+                {
+                    "repairs_receipt": red["receipt_id"],
+                    "final_receipt": green_again["receipt_id"],
+                    "exit": green_again["exit"],
+                    "state_before": "checkout.py: pct=pct",
+                    "state_after": "checkout.py: percent=pct",
+                },
+            )
+        )
+
+        _, subject = client.tool(
+            "physis.subject", {"subject": f"receipt:{red['receipt_id']}", "limit": 200}
+        )
+        _, changes = client.tool(
+            "physis.changes",
+            {"since_seq": 0, "limit": 5000, "include_bodies": True, "include_props": True},
+        )
+
+        after = {name: sha256(repo / name) for name in files}
+        ancestor = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", base_commit, repair_commit], cwd=repo
+        ).returncode
+
+        transcript = {
+            "meta": {
+                "started_utc": datetime.now(timezone.utc).isoformat(),
+                "host": platform.node(),
+                "python": platform.python_version(),
+                "binary": str(physis),
+                "version": version,
+                "binary_sha256": sha256(physis),
+                "editor": args.editor,
+                "world": str(world),
+                "base_commit": base_commit,
+                "change_commit": change_commit,
+                "repair_commit": repair_commit,
+                "ancestor_exit": ancestor,
+            },
+            "receipts": receipts,
+            "notes": notes,
+            "files": {name: {"before": before[name], "after": after[name]} for name in files},
+            "audit": {
+                "changes_rows": len(changes.get("rows", [])),
+                "changes_total": changes.get("matching", len(changes.get("rows", []))),
+                "failing_receipt_rows": len(subject.get("rows", [])),
+                "subject": subject,
+                "changes": changes,
+            },
+        }
+
+        (out / "transcript.json").write_text(json.dumps(transcript, indent=2) + "\n")
+        (out / "RUN.md").write_text(render(transcript))
+        print(json.dumps({k: transcript["meta"][k] for k in ("base_commit", "change_commit", "repair_commit")}, indent=2))
+        print("receipts:", ", ".join(f"{r['label']}={r['receipt_id']} exit {r['exit']}" for r in receipts))
+        print(f"wrote {out / 'RUN.md'}")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+if __name__ == "__main__":
+    main()
