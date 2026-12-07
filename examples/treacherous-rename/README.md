@@ -45,5 +45,25 @@ DEMO_EDITOR=opencode bash run.sh
   recorded run uses script mode; the transcript's `editor` field always
   says which one actually ran.
 
+## The transaction prototype (V-8 smallest slice)
+
+`transaction.py` runs the same fixture as a resumable transaction over the
+MCP surface — the record shape (`txn:<id>` subjects: intent → plan+lease →
+approval → act → oracle → verdict) that the planned engine verbs
+(`physis transaction start|advance|verify|resume`) will fold. Engine verbs
+are **not** claimed here; this is the executable contract, tested against
+the real 1.10.0 binary:
+
+```bash
+python3 transaction.py all --physis "$PHYSIS_BIN" --out ./txn-runs/$(date +%F)
+```
+
+Five cases, each ending in a recorded verdict: claim-without-change →
+MISMATCH · missed call site → MISMATCH then VERIFIED after repair ·
+unauthorized write outside the plan lease → REFUSED before apply (file
+hash unchanged) · crash after act step 1 (`os._exit(42)`) → fresh process
+reconstructs lease+progress from the store and finishes VERIFIED ·
+stale checkpoint → resume REFUSED, re-observe, then VERIFIED.
+
 Based on `physis-next` `demos/receipt-demo` (same fixture, same loop),
 packaged here so anyone can run it against the public binary.

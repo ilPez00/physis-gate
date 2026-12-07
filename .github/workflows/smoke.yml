@@ -21,3 +21,5 @@ jobs:
           echo "PHYSIS_BIN=$RUNNER_TEMP/physis-${V}-linux-x86_64/physis" >> "$GITHUB_ENV"
       - name: Impact mode e2e smoke (real binary)
         run: ./smoke-impact.sh
+      - name: Transaction prototype e2e (5 cases, real binary)
+        run: python3 examples/treacherous-rename/transaction.py all --physis "$PHYSIS_BIN" --out "$RUNNER_TEMP/txn-out"
