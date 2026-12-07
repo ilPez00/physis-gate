@@ -1,5 +1,8 @@
 # physis-gate
 
+[![Version](https://img.shields.io/github/v/tag/ilPez00/physis-gate?label=version)](https://github.com/ilPez00/physis-gate/tags)
+![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)
+
 A public GitHub Action that runs the [Physis](https://github.com/ilPez00/physis-computer)
 claims gate in your CI: it downloads a **pinned, checksum-verified** Physis
 Computer binary, observes your repository, checks your claims against the

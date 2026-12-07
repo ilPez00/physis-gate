@@ -1,0 +1,14 @@
+name: smoke
+on: [push, pull_request]
+jobs:
+  smoke:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runner contract smoke (stub binary)
+        run: ./smoke.sh
+      - name: Tooling syntax + upload-on-failure condition
+        run: |
+          bash -n run.sh smoke.sh
+          grep -q '!cancelled()' action.yml
+          grep -q 'sha256sum -c' action.yml

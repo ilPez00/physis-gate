@@ -1,0 +1,13 @@
+# Copy to .github/workflows/physis-gate.yml in your repository.
+# Requires a claims file (see examples/claims.txt) and an
+# ubuntu-22.04 runner (Physis Computer needs glibc ≤ 2.35).
+name: physis-gate
+on: [pull_request]
+jobs:
+  gate:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilPez00/physis-gate@v0.1.1
+        with:
+          claims-file: .physis/claims.txt
