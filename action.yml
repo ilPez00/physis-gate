@@ -1,0 +1,88 @@
+name: physis-gate
+description: Gate a claims file against a Physis world using a pinned, checksum-verified public Physis Computer binary; always uploads the sealed wallet, even on refusal.
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  claims-file:
+    description: Claims file, one `<source> <PREDICATE> <target>` per line (`#` comments allowed).
+    required: true
+  path:
+    description: World root (the tree observed with `physis observe`).
+    required: false
+    default: .
+  physis-version:
+    description: Physis Computer release version to download (tag `v<version>` on ilPez00/physis-computer). Ignored when physis-bin is set.
+    required: false
+    default: '1.10.0'
+  physis-sha256:
+    description: Expected SHA-256 of the release tarball (pinned; a mismatch aborts before anything runs).
+    required: false
+    default: '97a3181ed76be3832207d8ebbdc6e6ce61d27993385ce5b23e804147ff0f22d6'
+  physis-bin:
+    description: Path to a local `physis` binary (skips the download when set; for self-hosted runners).
+    required: false
+    default: ''
+  wallet-out:
+    description: Where to write the sealed wallet artifact.
+    required: false
+    default: physis.wallet.json
+  observe:
+    description: Observe the world before sealing (incremental; keeps CI honest about the checkout).
+    required: false
+    default: 'true'
+  artifact-name:
+    description: Upload the wallet under this artifact name (empty disables upload).
+    required: false
+    default: physis-claims-wallet
+  require:
+    description: "`verified` fails only on refuted; `all` (default) fails on refuted OR no_evidence."
+    required: false
+    default: all
+
+outputs:
+  exit-code:
+    description: The gate's exit code (0 verified, 1 refuted, 2 no_evidence, 3 invalid).
+    value: ${{ steps.gate.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      if: ${{ inputs.physis-bin == '' }}
+      shell: bash
+      env:
+        INPUT_PHYSIS_VERSION: ${{ inputs.physis-version }}
+        INPUT_PHYSIS_SHA256: ${{ inputs.physis-sha256 }}
+      run: |
+        set -euo pipefail
+        V="$INPUT_PHYSIS_VERSION"
+        URL="https://github.com/ilPez00/physis-computer/releases/download/v${V}/physis-${V}-linux-x86_64.tar.gz"
+        echo "downloading $URL"
+        curl -fsSL "$URL" -o "$RUNNER_TEMP/physis.tar.gz"
+        echo "$INPUT_PHYSIS_SHA256  $RUNNER_TEMP/physis.tar.gz" | sha256sum -c -
+        tar xzf "$RUNNER_TEMP/physis.tar.gz" -C "$RUNNER_TEMP"
+        echo "bin=$RUNNER_TEMP/physis-${V}-linux-x86_64/physis" >> "$GITHUB_OUTPUT"
+
+    - id: gate
+      shell: bash
+      env:
+        INPUT_CLAIMS_FILE: ${{ inputs.claims-file }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_PHYSIS_BIN: ${{ inputs.physis-bin || steps.install.outputs.bin }}
+        INPUT_WALLET_OUT: ${{ inputs.wallet-out }}
+        INPUT_REQUIRE: ${{ inputs.require }}
+        INPUT_OBSERVE: ${{ inputs.observe }}
+      run: bash "${{ github.action_path }}/run.sh"
+
+    - name: Upload claims wallet
+      # !cancelled() is load-bearing: without a status function GitHub implies
+      # success(), which would skip this upload exactly when the gate failed
+      # (exit 1/2) — the wallet must survive refusal to stay auditable.
+      if: ${{ !cancelled() && inputs.artifact-name != '' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.wallet-out }}
+        if-no-files-found: error

@@ -1,0 +1,4 @@
+# Example claims — replace with your real symbol ids.
+# Learn them locally:  physis observe . && physis object list
+# Format: <source-id> <PREDICATE> <target-id>   (# comments allowed)
+symbol:src/lib.rs::caller CALLS symbol:src/lib.rs::helper
