@@ -5,9 +5,18 @@ branding:
   color: purple
 
 inputs:
+  mode:
+    description: "`claims` (default) gates a claims file; `impact` emits a zero-config change-impact report (no claims file needed)."
+    required: false
+    default: claims
   claims-file:
-    description: Claims file, one `<source> <PREDICATE> <target>` per line (`#` comments allowed).
-    required: true
+    description: Claims file, one `<source> <PREDICATE> <target>` per line (`#` comments allowed). Required in claims mode.
+    required: false
+    default: ''
+  base-ref:
+    description: Git base for impact mode (`base..HEAD`); empty compares the worktree against HEAD. In PR workflows pass the PR base SHA.
+    required: false
+    default: ''
   path:
     description: World root (the tree observed with `physis observe`).
     required: false
@@ -66,6 +75,7 @@ runs:
         echo "bin=$RUNNER_TEMP/physis-${V}-linux-x86_64/physis" >> "$GITHUB_OUTPUT"
 
     - id: gate
+      if: ${{ inputs.mode != 'impact' }}
       shell: bash
       env:
         INPUT_CLAIMS_FILE: ${{ inputs.claims-file }}
@@ -76,13 +86,32 @@ runs:
         INPUT_OBSERVE: ${{ inputs.observe }}
       run: bash "${{ github.action_path }}/run.sh"
 
+    - id: impact
+      if: ${{ inputs.mode == 'impact' }}
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_PHYSIS_BIN: ${{ inputs.physis-bin || steps.install.outputs.bin }}
+      run: python3 "${{ github.action_path }}/impact.py"
+
     - name: Upload claims wallet
       # !cancelled() is load-bearing: without a status function GitHub implies
       # success(), which would skip this upload exactly when the gate failed
       # (exit 1/2) — the wallet must survive refusal to stay auditable.
-      if: ${{ !cancelled() && inputs.artifact-name != '' }}
+      if: ${{ !cancelled() && inputs.mode != 'impact' && inputs.artifact-name != '' }}
       uses: actions/upload-artifact@v4
       with:
         name: ${{ inputs.artifact-name }}
         path: ${{ inputs.wallet-out }}
         if-no-files-found: error
+
+    - name: Upload impact report
+      if: ${{ !cancelled() && inputs.mode == 'impact' && inputs.artifact-name != '' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: |
+          physis-impact-report.md
+          physis-impact.json
+        if-no-files-found: warn

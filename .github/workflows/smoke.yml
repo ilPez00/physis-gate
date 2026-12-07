@@ -9,6 +9,15 @@ jobs:
         run: ./smoke.sh
       - name: Tooling syntax + upload-on-failure condition
         run: |
-          bash -n run.sh smoke.sh
+          bash -n run.sh smoke.sh smoke-impact.sh
           grep -q '!cancelled()' action.yml
           grep -q 'sha256sum -c' action.yml
+      - name: Download pinned physis binary
+        run: |
+          V=1.10.0; SHA=97a3181ed76be3832207d8ebbdc6e6ce61d27993385ce5b23e804147ff0f22d6
+          curl -fsSL "https://github.com/ilPez00/physis-computer/releases/download/v${V}/physis-${V}-linux-x86_64.tar.gz" -o "$RUNNER_TEMP/physis.tar.gz"
+          echo "$SHA  $RUNNER_TEMP/physis.tar.gz" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/physis.tar.gz" -C "$RUNNER_TEMP"
+          echo "PHYSIS_BIN=$RUNNER_TEMP/physis-${V}-linux-x86_64/physis" >> "$GITHUB_ENV"
+      - name: Impact mode e2e smoke (real binary)
+        run: ./smoke-impact.sh

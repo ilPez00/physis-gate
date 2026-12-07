@@ -77,7 +77,9 @@ allowed). Run `physis observe .` locally to learn your symbol ids, e.g.
 
 | Input | Default | Notes |
 |---|---|---|
-| `claims-file` | — (required) | path to your claims file |
+| `mode` | `claims` | `claims` gates a claims file; `impact` = zero-config report |
+| `claims-file` | *(claims mode)* | path to your claims file |
+| `base-ref` | *(worktree vs HEAD)* | git base for impact mode (`base..HEAD`) |
 | `path` | `.` | world root to observe |
 | `physis-version` | `1.10.0` | release version to download |
 | `physis-sha256` | pinned for 1.10.0 | tarball SHA-256; mismatch aborts |
@@ -86,6 +88,20 @@ allowed). Run `physis observe .` locally to learn your symbol ids, e.g.
 | `observe` | `'true'` | incremental-observe before sealing |
 | `artifact-name` | `physis-claims-wallet` | empty disables upload |
 | `require` | `all` | `verified` tolerates `no_evidence` |
+
+## Modes
+
+- **`claims` (default)** — gates a hand-written claims file; verdicts
+  fail the job (`require: all|verified`); wallet artifact uploaded on
+  every verdict.
+- **`impact`** — zero-config: no claims file. Reports, for the changed
+  files between `base-ref..HEAD` (empty base = worktree vs HEAD), the
+  recorded dependents (callers/imports/tests) of every changed symbol,
+  as `physis-impact-report.md` + `physis-impact.json` artifacts.
+  Informational: exits 0 unless the infrastructure itself fails.
+  Honesty rule: a symbol with no recorded dependents is reported as
+  *not established* — never as "no impact". Structural coverage is
+  partial; run your tests for behavior.
 
 ## Requirements
 

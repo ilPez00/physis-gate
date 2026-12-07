@@ -1,0 +1,18 @@
+# Copy to .github/workflows/physis-gate-impact.yml in your repository.
+# Zero-config impact mode: no claims file. Compares the PR head against
+# its base and uploads a change-impact report (recorded edges only;
+# absence is reported as "not established", never as "no impact").
+# Requires an ubuntu-22.04 runner (Physis Computer needs glibc ≤ 2.35).
+name: physis-gate impact
+on: [pull_request]
+jobs:
+  impact:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # impact mode needs the base commit in history
+      - uses: ilPez00/physis-gate@v0.2.0
+        with:
+          mode: impact
+          base-ref: ${{ github.event.pull_request.base.sha }}
